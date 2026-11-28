@@ -1,9 +1,9 @@
 import type { Metadata } from 'next'
 
-import SectionPlaceholder from '../_components/section-placeholder'
+import AnalyticsView from './_components/analytics-view'
 
-export const metadata: Metadata = { title: "Analitika" }
+export const metadata: Metadata = { title: 'Analitika' }
 
-const AdminAnalyticsPage = () => <SectionPlaceholder href='/admin/analytics' />
+const AdminAnalyticsPage = () => <AnalyticsView />
 
 export default AdminAnalyticsPage

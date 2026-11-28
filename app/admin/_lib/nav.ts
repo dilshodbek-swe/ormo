@@ -62,7 +62,7 @@ export const adminNav: AdminNavGroup[] = [
 				icon: BarChart3,
 				shortcut: 'A',
 				description: 'Daromad, konversiya va eng yaxshi sotilayotgan mahsulotlar dinamikasi.',
-				planned: ['Kunlik/oylik daromad grafigi', 'Konversiya voronkasi', 'Top mahsulotlar va kategoriyalar'],
+				planned: [],
 			},
 		],
 	},
