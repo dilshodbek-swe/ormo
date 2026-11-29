@@ -1,9 +1,9 @@
 import type { Metadata } from 'next'
 
-import SectionPlaceholder from '../_components/section-placeholder'
+import MessagesView from './_components/messages-view'
 
-export const metadata: Metadata = { title: "Xabarlar" }
+export const metadata: Metadata = { title: 'Xabarlar' }
 
-const AdminMessagesPage = () => <SectionPlaceholder href='/admin/messages' />
+const AdminMessagesPage = () => <MessagesView />
 
 export default AdminMessagesPage

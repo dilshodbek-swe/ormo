@@ -22,9 +22,10 @@ import { sampleCategories } from '../categories/_lib/sample-categories'
 import { sampleCoupons } from '../coupons/_lib/sample-coupons'
 import { getStatus } from '../coupons/_lib/types'
 import { adminOrders } from '../orders/_lib/sample-orders'
+import { sampleTickets } from '../messages/_lib/messages'
 import { sampleReviews } from '../reviews/_lib/reviews'
 
-export type AdminBadge = 'activeOrders' | 'products' | 'categories' | 'coupons' | 'bundles' | 'reviews'
+export type AdminBadge = 'activeOrders' | 'products' | 'categories' | 'coupons' | 'bundles' | 'reviews' | 'messages'
 
 export interface AdminLink {
 	href: string
@@ -162,8 +163,9 @@ export const adminNav: AdminNavGroup[] = [
 				label: 'Xabarlar',
 				icon: MessageSquareText,
 				shortcut: 'X',
+				badge: 'messages',
 				description: "Aloqa sahifasidagi forma orqali yuborilgan murojaatlar.",
-				planned: ["Kiruvchi murojaatlar ro'yxati", "O'qilgan/javob berilgan holatlari", 'Email orqali javob'],
+				planned: [],
 			},
 			{
 				href: '/admin/subscribers',
@@ -216,4 +218,5 @@ export const getAdminBadges = (): Record<AdminBadge, number> => ({
 	coupons: sampleCoupons.filter(coupon => getStatus(coupon) === 'active').length,
 	bundles: sampleBundles.filter(bundle => bundle.visible).length,
 	reviews: sampleReviews.filter(review => review.status === 'pending').length,
+	messages: sampleTickets.filter(ticket => ticket.status === 'new').length,
 })
