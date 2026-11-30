@@ -1,9 +1,9 @@
 import type { Metadata } from 'next'
 
-import SectionPlaceholder from '../_components/section-placeholder'
+import SubscribersView from './_components/subscribers-view'
 
-export const metadata: Metadata = { title: "Obunachilar" }
+export const metadata: Metadata = { title: 'Obunachilar' }
 
-const AdminSubscribersPage = () => <SectionPlaceholder href='/admin/subscribers' />
+const AdminSubscribersPage = () => <SubscribersView />
 
 export default AdminSubscribersPage

@@ -173,7 +173,7 @@ export const adminNav: AdminNavGroup[] = [
 				icon: Mail,
 				shortcut: 'N',
 				description: "Yangiliklar (newsletter) ga obuna bo'lganlar.",
-				planned: ["Obunachilar ro'yxati va eksport (CSV)", 'Obunani bekor qilish', 'Kampaniya yuborish'],
+				planned: [],
 			},
 		],
 	},
