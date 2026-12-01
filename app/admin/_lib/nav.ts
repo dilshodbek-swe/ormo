@@ -186,7 +186,7 @@ export const adminNav: AdminNavGroup[] = [
 				icon: Settings,
 				shortcut: 'S',
 				description: "Do'kon ma'lumotlari, yetkazib berish narxlari va integratsiyalar.",
-				planned: ["Do'kon nomi, aloqa va ish vaqti", 'Bepul yetkazish chegarasi', 'Clerk, MongoDB va Google Maps holati'],
+				planned: [],
 			},
 		],
 	},
