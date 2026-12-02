@@ -1,49 +1,52 @@
 'use client'
 
-import { Check, FolderPlus, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { FolderPlus, Plus } from 'lucide-react'
+import { useEffect, useOptimistic, useState, useTransition } from 'react'
 
 import PageHeader from '@/components/shared/page-header'
 import { Button } from '@/components/ui/button'
-import type { ProductCategory } from '@/lib/data/products'
-import { sampleProducts } from '../../products/_lib/sample-products'
-import { sampleCategories } from '../_lib/sample-categories'
-import { type AdminCategory, type CategoryDraft, getCategoryStats } from '../_lib/types'
+import AdminToast, { useToast } from '../../_components/admin-toast'
+import ImportSampleButton from '../../_components/import-sample-button'
+import { toImageInput, uploadImages } from '../../_lib/upload-images'
+import { createCategory, deleteCategory, reorderCategories, setCategoryVisible, updateCategory } from '../_lib/actions'
+import type { AdminCategoriesData } from '../_lib/queries'
+import type { AdminCategory, CategoryDraft } from '../_lib/types'
 import CategoryBoard, { type CategoryActions } from './category-board'
-import CategoryEditor, { type CategoryEditorState } from './category-editor'
+import CategoryEditor, { type CategoryEditorState, type CategorySaveOutcome } from './category-editor'
 import CategoryShare from './category-share'
 import DeleteCategoryDialog from './delete-category-dialog'
 import StorefrontPreview from './storefront-preview'
 
-const pad = (value: number) => String(value).padStart(2, '0')
-const nowIso = () => {
-	const date = new Date()
-	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
+/** Server javobini kutmasdan darhol ko'rsatiladigan o'zgarishlar */
+type OptimisticChange =
+	| { type: 'visible'; id: string; visible: boolean }
+	| { type: 'order'; ids: string[] }
+	| { type: 'delete'; id: string }
 
-const releaseBlob = (url?: string) => {
-	if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+const applyChange = (list: AdminCategory[], change: OptimisticChange) => {
+	switch (change.type) {
+		case 'visible':
+			return list.map(item => (item.id === change.id ? { ...item, visible: change.visible } : item))
+		case 'order': {
+			const byId = new Map(list.map(item => [item.id, item]))
+			return change.ids.flatMap(id => byId.get(id) ?? [])
+		}
+		case 'delete':
+			return list.filter(item => item.id !== change.id)
+	}
 }
 
 /**
- * Kategoriyalar CRUD (namunaviy rejim): tartib, ko'rinish, yaratish/tahrirlash va o'chirish
- * shu sahifa xotirasida. Mahsulotlar soni namunaviy katalogdan hisoblanadi; slug o'zgarsa yoki
- * kategoriya o'chirilsa, mahsulotlar ham shu yerda ko'chiriladi. Backend ulanganda har bir amal —
- * `requireAdmin()` bilan himoyalangan Server Action (o'chirish va ko'chirish bitta tranzaksiyada).
+ * Kategoriyalar CRUD: tartib, ko'rinish, yaratish/tahrirlash va o'chirish. Ro'yxat va statistika
+ * serverdan keladi; har bir amal — `requireAdmin()` bilan himoyalangan Server Action. Tartib, ko'rinish
+ * va o'chirish ro'yxatda darhol aks etadi (optimistic) — xato bo'lsa server holatiga qaytadi.
  */
-const CategoriesView = () => {
-	const [categories, setCategories] = useState(sampleCategories)
-	const [products, setProducts] = useState(sampleProducts)
+const CategoriesView = ({ categories: serverCategories, stats, totalProducts, uncategorized }: AdminCategoriesData) => {
+	const [categories, applyOptimistic] = useOptimistic(serverCategories, applyChange)
+	const [, startTransition] = useTransition()
 	const [editor, setEditor] = useState<CategoryEditorState>(null)
 	const [deleting, setDeleting] = useState<AdminCategory | null>(null)
-	const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
-
-	useEffect(() => {
-		if (!toast) return
-		const timer = setTimeout(() => setToast(null), 3200)
-		return () => clearTimeout(timer)
-	}, [toast])
-	const notify = (text: string) => setToast({ id: Date.now(), text })
+	const { toast, notify, dismiss } = useToast()
 
 	// "N" — yangi kategoriya (matn yozilmayotganda, oyna yopiq bo'lsa)
 	useEffect(() => {
@@ -59,64 +62,63 @@ const CategoriesView = () => {
 		return () => window.removeEventListener('keydown', onKeyDown)
 	}, [])
 
-	const stats = Object.fromEntries(categories.map(category => [category.id, getCategoryStats(category.id, products)]))
 	const productCount = (id: string) => stats[id]?.total ?? 0
 	const visibleCount = categories.filter(category => category.visible).length
-	const uncategorized = products.filter(product => !categories.some(category => category.id === product.category)).length
 
-	/** Mahsulotlarni bir kategoriyadan boshqasiga o'tkazadi (slug o'zgarganda yoki o'chirishda) */
-	const moveProducts = (from: string, to: string) =>
-		setProducts(list => list.map(product => (product.category === from ? { ...product, category: to as ProductCategory } : product)))
+	const save = async (draft: CategoryDraft, existing?: AdminCategory): Promise<CategorySaveOutcome> => {
+		const uploaded = await uploadImages(draft.image ? [draft.image] : [], 'category')
+		if (!uploaded.ok) return { error: uploaded.error, fields: { image: uploaded.error } }
 
-	const save = async (draft: CategoryDraft, existing?: AdminCategory) => {
-		await new Promise(resolve => setTimeout(resolve, 400)) // namunaviy "tarmoq"
-		const now = nowIso()
-		const fields = {
-			id: draft.slug.trim(),
+		const input = {
 			title: draft.title.trim(),
+			slug: draft.slug.trim(),
 			description: draft.description.trim(),
-			image: draft.image,
+			image: uploaded.images[0] ? toImageInput(uploaded.images[0]) : null,
 			visible: draft.visible,
-			updatedAt: now,
 		}
+		const result = existing ? await updateCategory(existing.id, input) : await createCategory(input)
+		if (!result.ok) return { error: result.error, fields: result.fields }
 
-		if (existing) {
-			if (existing.image?.url !== draft.image?.url) releaseBlob(existing.image?.url)
-			if (fields.id !== existing.id) moveProducts(existing.id, fields.id)
-			setCategories(list => list.map(category => (category.id === existing.id ? { ...category, ...fields } : category)))
-			notify(`«${fields.title}» saqlandi`)
-		} else {
-			setCategories(list => [...list, { ...fields, createdAt: now }])
-			notify(`«${fields.title}» yaratildi — ro'yxat oxirida`)
-		}
 		setEditor(null)
+		notify(existing ? `«${input.title}» saqlandi` : `«${input.title}» yaratildi — ro'yxat oxirida`)
 	}
+
+	/** Optimistic o'zgarish + Server Action; xato bo'lsa ro'yxat server holatiga qaytadi */
+	const mutate = (change: OptimisticChange, action: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
+		startTransition(async () => {
+			applyOptimistic(change)
+			const result = await action()
+			notify(result.ok ? success : (result.error ?? 'Xatolik yuz berdi'), result.ok ? 'success' : 'error')
+		})
 
 	const actions: CategoryActions = {
 		onEdit: category => setEditor({ mode: 'edit', category }),
-		onToggleVisible: category => {
-			setCategories(list => list.map(item => (item.id === category.id ? { ...item, visible: !item.visible, updatedAt: nowIso() } : item)))
-			notify(category.visible ? `«${category.title}» do'kondan yashirildi` : `«${category.title}» do'konda ko'rinadi`)
-		},
+		onToggleVisible: category =>
+			mutate(
+				{ type: 'visible', id: category.id, visible: !category.visible },
+				() => setCategoryVisible(category.id, !category.visible),
+				category.visible ? `«${category.title}» do'kondan yashirildi` : `«${category.title}» do'konda ko'rinadi`
+			),
 		onMove: (from, to) => {
 			if (to < 0 || to >= categories.length || from === to) return
-			const next = [...categories]
-			const [item] = next.splice(from, 1)
-			next.splice(to, 0, item)
-			setCategories(next)
-			notify(`«${item.title}» ${to + 1}-o'ringa ko'chirildi`)
+			const next = categories.map(category => category.id)
+			const [id] = next.splice(from, 1)
+			next.splice(to, 0, id)
+			const title = categories[from].title
+			mutate({ type: 'order', ids: next }, () => reorderCategories(next), `«${title}» ${to + 1}-o'ringa ko'chirildi`)
 		},
 		onDelete: category => setDeleting(category),
 	}
 
 	const confirmDelete = (category: AdminCategory, moveTo?: string) => {
-		const count = productCount(category.id)
-		if (moveTo) moveProducts(category.id, moveTo)
-		releaseBlob(category.image?.url)
-		setCategories(list => list.filter(item => item.id !== category.id))
 		setDeleting(null)
 		const target = categories.find(item => item.id === moveTo)
-		notify(target ? `«${category.title}» o'chirildi · ${count} mahsulot → ${target.title}` : `«${category.title}» o'chirildi`)
+		const count = productCount(category.id)
+		mutate(
+			{ type: 'delete', id: category.id },
+			() => deleteCategory(category.id, moveTo),
+			target && count ? `«${category.title}» o'chirildi · ${count} mahsulot → ${target.title}` : `«${category.title}» o'chirildi`
+		)
 	}
 
 	return (
@@ -147,18 +149,19 @@ const CategoriesView = () => {
 							</span>
 							<p className='font-medium'>Kategoriya yo&apos;q</p>
 							<Button onClick={() => setEditor({ mode: 'create' })}>Birinchisini yaratish</Button>
+							{totalProducts === 0 && <ImportSampleButton />}
 						</div>
 					) : (
-						<CategoryBoard categories={categories} stats={stats} totalProducts={products.length} actions={actions} />
+						<CategoryBoard categories={categories} stats={stats} totalProducts={totalProducts} actions={actions} />
 					)}
-					<p className='px-1 font-mono text-[11px] text-muted-foreground'>
-						{uncategorized > 0 && `${uncategorized} ta mahsulot kategoriyasiz · `}namunaviy rejim — o&apos;zgarishlar sahifa yangilanguncha saqlanadi
-					</p>
+					{uncategorized > 0 && (
+						<p className='px-1 font-mono text-[11px] text-muted-foreground'>{uncategorized} ta mahsulot kategoriyasiz</p>
+					)}
 				</div>
 
 				<aside className='grid gap-4 md:grid-cols-2 md:items-start xl:sticky xl:top-20 xl:grid-cols-1'>
 					<StorefrontPreview categories={categories} />
-					<CategoryShare categories={categories} stats={stats} totalProducts={products.length} />
+					<CategoryShare categories={categories} stats={stats} totalProducts={totalProducts} />
 				</aside>
 			</div>
 
@@ -177,18 +180,7 @@ const CategoriesView = () => {
 				onConfirm={confirmDelete}
 			/>
 
-			{toast && (
-				<div
-					key={toast.id}
-					role='status'
-					className='fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-sm animate-in items-center gap-2.5 rounded-xl border bg-foreground px-4 py-3 text-sm text-background shadow-2xl fade-in slide-in-from-bottom-4 sm:inset-x-auto sm:right-6 sm:bottom-6'
-				>
-					<span className='flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white'>
-						<Check className='size-3' />
-					</span>
-					<span className='min-w-0 truncate'>{toast.text}</span>
-				</div>
-			)}
+			<AdminToast toast={toast} onClose={dismiss} />
 		</>
 	)
 }

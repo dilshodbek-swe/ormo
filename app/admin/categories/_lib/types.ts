@@ -1,9 +1,8 @@
 import { slugify } from '@/lib/utils'
-import type { AdminProduct } from '../../products/_lib/types'
 
 /*
- * Admin kategoriya modeli — backend (Mongoose `Category`) shu shaklga moslab yoziladi.
- * `order` — do'kon bosh sahifasi va katalogdagi tartib; birinchisi bosh sahifada katta karta.
+ * Admin kategoriya modeli — Mongoose `Category` hujjatining client'ga uzatiladigan ko'rinishi
+ * (`_lib/queries.ts`). Ro'yxat tartibi — `order` bo'yicha; birinchisi bosh sahifada katta karta.
  */
 
 export const MAX_IMAGE_SIZE = 5 * 1024 * 1024
@@ -12,7 +11,9 @@ export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'i
 export interface CategoryImage {
 	url: string
 	name: string
-	/** Yangi tanlangan fayl — backend ulanganda storage'ga yuklanadi */
+	/** Yuklangan rasmning GridFS ID'si (statik /images rasmlarida yo'q) */
+	key?: string
+	/** Yangi tanlangan fayl — saqlashdan oldin serverga yuklanadi */
 	file?: File
 }
 
@@ -82,15 +83,4 @@ export interface CategoryStats {
 	units: number
 	value: number
 	discounted: number
-}
-
-export const getCategoryStats = (id: string, products: AdminProduct[]): CategoryStats => {
-	const own = products.filter(product => product.category === id)
-	return {
-		total: own.length,
-		active: own.filter(product => product.status === 'active').length,
-		units: own.reduce((sum, product) => sum + product.stock, 0),
-		value: own.reduce((sum, product) => sum + product.stock * product.price, 0),
-		discounted: own.filter(product => product.oldPrice > product.price).length,
-	}
 }

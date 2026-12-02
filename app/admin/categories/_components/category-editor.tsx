@@ -14,6 +14,7 @@ import {
 	ACCEPTED_IMAGE_TYPES,
 	type AdminCategory,
 	type CategoryDraft,
+	type CategoryErrors,
 	DESCRIPTION_LIMIT,
 	draftFromCategory,
 	emptyCategoryDraft,
@@ -30,8 +31,11 @@ interface CategoryEditorProps {
 	takenSlugs: (exceptId?: string) => string[]
 	productCount: (id: string) => number
 	onClose: () => void
-	onSave: (draft: CategoryDraft, category?: AdminCategory) => Promise<void>
+	/** Muvaffaqiyatli bo'lsa — undefined, aks holda umumiy xato va maydon xatolari */
+	onSave: (draft: CategoryDraft, category?: AdminCategory) => Promise<CategorySaveOutcome>
 }
+
+export type CategorySaveOutcome = { error: string; fields?: Record<string, string> } | undefined
 
 const CategoryEditor = ({ state, takenSlugs, productCount, onClose, onSave }: CategoryEditorProps) => (
 	<Sheet open={Boolean(state)} onOpenChange={open => !open && onClose()}>
@@ -65,26 +69,28 @@ const EditorForm = ({ category, taken, productCount, onSave, onCancel }: EditorF
 	const [saving, setSaving] = useState(false)
 	const [fileError, setFileError] = useState('')
 	const [dragOver, setDragOver] = useState(false)
+	/** Serverdan qaytgan xato — forma o'zgarguncha ko'rinadi (qaysi qiymatlar uchun qaytgani bilan birga) */
+	const [savedError, setSavedError] = useState<{ message: string; fields: CategoryErrors; draft: CategoryDraft } | null>(null)
+	const serverError = savedError?.draft === draft ? savedError : null
 	const inputId = useId()
 
-	const errors = submitted ? validateCategory(draft, taken) : {}
+	const errors: CategoryErrors = { ...serverError?.fields, ...(submitted ? validateCategory(draft, taken) : {}) }
 	// Manzil bandligi darhol ko'rinsin — saqlashni kutmasdan
 	const slugTaken = draft.slug.trim() && taken.includes(draft.slug.trim())
 	const dirty = JSON.stringify({ ...draft, image: draft.image?.url }) !== JSON.stringify({ ...initial, image: initial.image?.url })
 	const slugChanged = category && draft.slug.trim() !== category.id
 
-	// Saqlanmasdan yopilsa — shu sessiyada tanlangan rasmning blob URL'ini bo'shatamiz
+	// Yopilganda shu sessiyada tanlangan rasmning blob URL'ini bo'shatamiz (saqlangach rasm serverdagi manzil bilan ko'rinadi)
 	const imageRef = useRef(draft.image)
-	const savedRef = useRef(false)
 	useEffect(() => {
 		imageRef.current = draft.image
 	}, [draft.image])
 	useEffect(
 		() => () => {
 			const url = imageRef.current?.url
-			if (!savedRef.current && url?.startsWith('blob:') && url !== initial.image?.url) URL.revokeObjectURL(url)
+			if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
 		},
-		[initial]
+		[]
 	)
 
 	const setTitle = (title: string) =>
@@ -105,9 +111,9 @@ const EditorForm = ({ category, taken, productCount, onSave, onCancel }: EditorF
 		setSubmitted(true)
 		if (Object.keys(validateCategory(draft, taken)).length) return
 		setSaving(true)
-		savedRef.current = true
-		await onSave(draft, category)
+		const outcome = await onSave(draft, category)
 		setSaving(false)
+		if (outcome) setSavedError({ message: outcome.error, fields: (outcome.fields ?? {}) as CategoryErrors, draft })
 	}
 
 	return (
@@ -298,10 +304,17 @@ const EditorForm = ({ category, taken, productCount, onSave, onCancel }: EditorF
 			</div>
 
 			<Footer>
-				<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
-					<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
-					<span className='truncate'>{dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
-				</span>
+				{serverError ? (
+					<span role='alert' className='flex min-w-0 flex-1 items-center gap-2 text-xs text-destructive'>
+						<span className='size-1.5 shrink-0 rounded-full bg-destructive' />
+						<span className='line-clamp-2'>{serverError.message}</span>
+					</span>
+				) : (
+					<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
+						<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
+						<span className='truncate'>{saving ? 'Saqlanmoqda…' : dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
+					</span>
+				)}
 				<Button type='button' variant='outline' onClick={onCancel}>
 					Bekor qilish
 				</Button>
