@@ -3,7 +3,6 @@
 import { ClipboardPaste, GripVertical, ListPlus, Plus, X } from 'lucide-react'
 import { type KeyboardEvent, useId, useRef, useState } from 'react'
 
-import type { ProductCategory } from '@/lib/data/products'
 import { cn } from '@/lib/utils'
 import {
 	cleanSpecs,
@@ -18,7 +17,8 @@ import {
 interface SpecsTableProps {
 	specs: ProductSpec[]
 	onChange: (specs: ProductSpec[]) => void
-	category: ProductCategory
+	/** Kategoriya slug'i — tayyor xususiyat nomlari shunga qarab taklif qilinadi */
+	category: string
 	/** Saqlashga urinilgandan keyin qator xatolari ko'rsatiladi */
 	showErrors: boolean
 }
@@ -42,7 +42,7 @@ const SpecsTable = ({ specs, onChange, category, showErrors }: SpecsTableProps) 
 	const filled = cleanSpecs(specs).length
 	const full = specs.length >= MAX_SPECS
 	const usedLabels = new Set(specs.map(spec => spec.label.trim().toLowerCase()))
-	const presets = SPEC_PRESETS[category].filter(label => !usedLabels.has(label.toLowerCase()))
+	const presets = (SPEC_PRESETS[category] ?? ALL_PRESETS).filter(label => !usedLabels.has(label.toLowerCase()))
 	const parsed = importText.trim() ? parseSpecsText(importText) : []
 
 	const focusCell = (index: number, column: 'label' | 'value') =>

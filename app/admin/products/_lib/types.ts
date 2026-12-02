@@ -2,8 +2,8 @@ import type { ProductCategory } from '@/lib/data/products'
 import { slugify } from '@/lib/utils'
 
 /*
- * Admin mahsulot modeli — backend (Mongoose `Product`) shu shaklga moslab yoziladi.
- * Hozircha UI to'liq client xotirasida ishlaydi.
+ * Admin mahsulot modeli — Mongoose `Product` hujjatining client'ga uzatiladigan ko'rinishi
+ * (`_lib/queries.ts` → `serializeProduct`). Kategoriya client'da slug bilan ifodalanadi.
  */
 
 export const MAX_IMAGES = 10
@@ -18,6 +18,13 @@ export const PRODUCT_STATUS: Record<ProductStatus, { label: string; hint: string
 	archived: { label: 'Arxiv', hint: 'Sotuvdan olingan', dot: 'bg-muted-foreground/50' },
 }
 
+/** Mahsulot formasi va filtrlari uchun kategoriya tanlovi (bazadan keladi) */
+export interface CategoryOption {
+	id: string
+	label: string
+}
+
+/** Statik kategoriyalar — hozircha faqat kuponlar (namunaviy rejim) uchun */
 export const PRODUCT_CATEGORIES: { id: ProductCategory; label: string }[] = [
 	{ id: 'cameras', label: 'Kameralar' },
 	{ id: 'drones', label: 'Dronlar' },
@@ -25,16 +32,17 @@ export const PRODUCT_CATEGORIES: { id: ProductCategory; label: string }[] = [
 	{ id: 'accessories', label: 'Aksessuarlar' },
 ]
 
-export const categoryLabel = (id: ProductCategory) => PRODUCT_CATEGORIES.find(item => item.id === id)?.label ?? id
 
 /** Kam qolgan deb hisoblanadigan qoldiq */
 export const LOW_STOCK = 3
 
 export interface ProductImage {
 	id: string
-	/** /images/... yoki yangi yuklangan fayl uchun blob: URL */
+	/** /images/..., /api/images/<key> yoki yangi tanlangan fayl uchun blob: URL */
 	url: string
 	name: string
+	/** Yuklangan rasmning GridFS ID'si (statik /images rasmlarida yo'q) */
+	key?: string
 	/** Yangi tanlangan fayl — backend ulanganda shu yuklanadi (saqlangan rasmda yo'q) */
 	file?: File
 }
@@ -49,7 +57,7 @@ export interface ProductSpec {
 export const MAX_SPECS = 30
 
 /** Kategoriya bo'yicha tez qo'shiladigan xususiyat nomlari */
-export const SPEC_PRESETS: Record<ProductCategory, string[]> = {
+export const SPEC_PRESETS: Record<string, string[]> = {
 	cameras: ['Matritsa', 'Autofokus', 'Video', 'Ekran', 'Bayonet', 'Batareya', "Og'irligi"],
 	drones: ['Kamera', 'Video', 'Parvoz vaqti', 'Masofa', 'Maksimal tezlik', 'Sensorlar', "Og'irligi"],
 	stabilizers: ["O'qlar", "Yuk ko'tarish", 'Batareya', 'Ulanish', 'Rejimlar', "Og'irligi"],
@@ -59,10 +67,15 @@ export const SPEC_PRESETS: Record<ProductCategory, string[]> = {
 export const newSpecId = () => `spec-${crypto.randomUUID()}`
 
 export interface AdminProduct {
+	/** MongoDB `_id` */
 	id: string
+	/** Do'kondagi manzil: /shop/<slug> */
+	slug: string
 	name: string
 	brand: string
-	category: ProductCategory
+	/** Kategoriya slug'i (kategoriyasi o'chirilgan bo'lsa — bo'sh) */
+	category: string
+	categoryTitle: string
 	description: string
 	/** Sotuv narxi */
 	price: number
@@ -82,7 +95,7 @@ export interface AdminProduct {
 export interface ProductDraft {
 	name: string
 	brand: string
-	category: ProductCategory
+	category: string
 	description: string
 	price: string
 	oldPrice: string
@@ -95,10 +108,10 @@ export interface ProductDraft {
 
 export type DraftErrors = Partial<Record<keyof ProductDraft, string>>
 
-export const emptyDraft = (): ProductDraft => ({
+export const emptyDraft = (category = ''): ProductDraft => ({
 	name: '',
 	brand: '',
-	category: 'cameras',
+	category,
 	description: '',
 	price: '',
 	oldPrice: '',
@@ -169,6 +182,7 @@ export const validateDraft = (draft: ProductDraft): DraftErrors => {
 
 	if (draft.name.trim().length < 2) errors.name = 'Nomi kamida 2 ta belgi'
 	if (!draft.brand.trim()) errors.brand = 'Brendni kiriting'
+	if (!draft.category) errors.category = 'Kategoriyani tanlang'
 	if (!Number.isFinite(price) || price <= 0) errors.price = "Narx musbat son bo'lishi kerak"
 	if (draft.oldPrice.trim() && (!Number.isFinite(oldPrice) || oldPrice <= price))
 		errors.oldPrice = 'Eski narx joriy narxdan katta bo‘lishi kerak'
@@ -188,3 +202,22 @@ export const suggestSku = (brand: string, name: string) =>
 
 export const getProductDiscount = (product: Pick<AdminProduct, 'price' | 'oldPrice'>) =>
 	product.oldPrice > product.price ? Math.round(((product.oldPrice - product.price) / product.oldPrice) * 100) : 0
+
+/** Forma qiymatlari → `createProduct`/`updateProduct` uchun ma'lumot (rasmlar allaqachon yuklangan) */
+export const draftToInput = (draft: ProductDraft, images: ({ key: string; name: string } | { url: string; name: string })[]) => {
+	const price = parseAmount(draft.price)
+	const oldPrice = parseAmount(draft.oldPrice)
+	return {
+		name: draft.name.trim(),
+		brand: draft.brand.trim(),
+		category: draft.category,
+		description: draft.description.trim(),
+		price,
+		oldPrice: Number.isFinite(oldPrice) && oldPrice > price ? oldPrice : null,
+		stock: parseAmount(draft.stock),
+		sku: draft.sku.trim(),
+		status: draft.status,
+		images,
+		specs: cleanSpecs(draft.specs).map(({ label, value }) => ({ label, value })),
+	}
+}

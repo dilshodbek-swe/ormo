@@ -3,12 +3,12 @@
 import { ArrowDownWideNarrow, LayoutGrid, List, Search, X } from 'lucide-react'
 import type { RefObject } from 'react'
 
-import type { ProductCategory } from '@/lib/data/products'
 import { cn } from '@/lib/utils'
-import { PRODUCT_CATEGORIES, PRODUCT_STATUS, type ProductStatus } from '../_lib/types'
+import { type CategoryOption, PRODUCT_STATUS, type ProductStatus } from '../_lib/types'
 
 export type StatusFilter = 'all' | ProductStatus
-export type CategoryFilter = 'all' | ProductCategory
+/** 'all' yoki kategoriya slug'i */
+export type CategoryFilter = string
 export type ViewMode = 'grid' | 'list'
 export type SortKey = 'updated' | 'name' | 'price' | 'stock'
 
@@ -23,6 +23,7 @@ interface ProductsToolbarProps {
 	status: StatusFilter
 	onStatusChange: (value: StatusFilter) => void
 	statusCounts: Record<StatusFilter, number>
+	categories: CategoryOption[]
 	category: CategoryFilter
 	onCategoryChange: (value: CategoryFilter) => void
 	query: string
@@ -36,7 +37,7 @@ interface ProductsToolbarProps {
 
 /** Ikki qator: holat yorliqlari + qidiruv/tartib/ko'rinish; ostida kategoriya "chip"lari */
 const ProductsToolbar = (props: ProductsToolbarProps) => {
-	const { status, onStatusChange, statusCounts, category, onCategoryChange, query, onQueryChange, sort, onSortChange, view, onViewChange, searchRef } = props
+	const { status, onStatusChange, statusCounts, categories, category, onCategoryChange, query, onQueryChange, sort, onSortChange, view, onViewChange, searchRef } = props
 	const nextSort = SORTS[(SORTS.findIndex(item => item.value === sort) + 1) % SORTS.length]
 	const tabs: { value: StatusFilter; label: string; dot?: string }[] = [
 		{ value: 'all', label: 'Hammasi' },
@@ -138,7 +139,7 @@ const ProductsToolbar = (props: ProductsToolbarProps) => {
 			</div>
 
 			<div className='-mx-1 flex gap-1.5 overflow-x-auto px-1'>
-				{[{ id: 'all' as const, label: 'Barcha kategoriyalar' }, ...PRODUCT_CATEGORIES].map(item => (
+				{[{ id: 'all', label: 'Barcha kategoriyalar' }, ...categories].map(item => (
 					<button
 						key={item.id}
 						type='button'

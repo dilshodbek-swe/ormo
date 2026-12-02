@@ -1,23 +1,25 @@
 'use client'
 
-import { Check, PackagePlus, PackageSearch, Plus } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { FolderPlus, PackagePlus, PackageSearch, Plus } from 'lucide-react'
+import Link from 'next/link'
+import { type ReactNode, useEffect, useOptimistic, useRef, useState, useSyncExternalStore, useTransition } from 'react'
 
 import PageHeader from '@/components/shared/page-header'
 import { Button } from '@/components/ui/button'
-import { slugify } from '@/lib/utils'
-import { sampleProducts } from '../_lib/sample-products'
+import AdminToast, { useToast } from '../../_components/admin-toast'
+import ImportSampleButton from '../../_components/import-sample-button'
+import { toImageInput, uploadImages } from '../../_lib/upload-images'
+import { createProduct, deleteProduct, duplicateProduct, setProductStatus, updateProduct } from '../_lib/actions'
 import {
 	type AdminProduct,
-	categoryLabel,
-	cleanSpecs,
-	parseAmount,
+	type CategoryOption,
+	draftToInput,
 	type ProductDraft,
 	PRODUCT_STATUS,
 	type ProductStatus,
 } from '../_lib/types'
 import DeleteDialog from './delete-dialog'
-import ProductEditor, { type EditorState } from './editor/product-editor'
+import ProductEditor, { type EditorState, type SaveOutcome } from './editor/product-editor'
 import type { ProductActions } from './product-bits'
 import ProductGrid from './product-grid'
 import ProductList from './product-list'
@@ -53,27 +55,27 @@ const sorters: Record<SortKey, (a: AdminProduct, b: AdminProduct) => number> = {
 	stock: (a, b) => a.stock - b.stock,
 }
 
-const pad = (value: number) => String(value).padStart(2, '0')
-const nowIso = () => {
-	const date = new Date()
-	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
+/** Server javobini kutmasdan ro'yxatda darhol ko'rsatiladigan o'zgarishlar */
+type OptimisticChange = { type: 'status'; id: string; status: ProductStatus } | { type: 'delete'; id: string }
 
-/** Boshqa mahsulotda ishlatilmayotgan blob: rasmlarni xotiradan bo'shatadi */
-const releaseImages = (removed: AdminProduct['images'], remaining: AdminProduct[]) => {
-	const inUse = new Set(remaining.flatMap(product => product.images.map(image => image.url)))
-	removed.forEach(image => {
-		if (image.url.startsWith('blob:') && !inUse.has(image.url)) URL.revokeObjectURL(image.url)
-	})
+const applyChange = (list: AdminProduct[], change: OptimisticChange) =>
+	change.type === 'delete'
+		? list.filter(product => product.id !== change.id)
+		: list.map(product => (product.id === change.id ? { ...product, status: change.status, updatedAt: new Date().toISOString() } : product))
+
+interface ProductsViewProps {
+	products: AdminProduct[]
+	categories: CategoryOption[]
 }
 
 /**
- * Mahsulotlar CRUD (namunaviy rejim): barcha o'zgarishlar shu sahifa xotirasida.
- * Backend ulanganda onSave/onDelete — `requireAdmin()` bilan himoyalangan Server Action'lar,
- * yangi rasmlar (`image.file`) esa saqlashdan oldin storage'ga yuklanadi.
+ * Mahsulotlar CRUD. Ro'yxat serverdan keladi; har bir amal — `requireAdmin()` bilan himoyalangan
+ * Server Action (`_lib/actions.ts`), muvaffaqiyatdan keyin sahifa yangi ma'lumot bilan qayta chiziladi.
+ * Arxivlash va o'chirish ro'yxatda darhol ko'rinadi (optimistic), xato bo'lsa — qaytariladi.
  */
-const ProductsView = () => {
-	const [products, setProducts] = useState(sampleProducts)
+const ProductsView = ({ products: serverProducts, categories }: ProductsViewProps) => {
+	const [products, applyOptimistic] = useOptimistic(serverProducts, applyChange)
+	const [, startTransition] = useTransition()
 	const [status, setStatus] = useState<StatusFilter>('all')
 	const [category, setCategory] = useState<CategoryFilter>('all')
 	const [query, setQuery] = useState('')
@@ -81,8 +83,9 @@ const ProductsView = () => {
 	const view = useSyncExternalStore(subscribeView, readView, () => 'grid' as ViewMode)
 	const [editor, setEditor] = useState<EditorState>(null)
 	const [deleting, setDeleting] = useState<AdminProduct | null>(null)
-	const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
+	const { toast, notify, dismiss } = useToast()
 	const searchRef = useRef<HTMLInputElement>(null)
+	const canCreate = categories.length > 0
 
 	const changeView = (value: ViewMode) => {
 		viewFallback = value
@@ -90,6 +93,10 @@ const ProductsView = () => {
 			localStorage.setItem(VIEW_KEY, value)
 		} catch {}
 		window.dispatchEvent(new Event(VIEW_EVENT))
+	}
+
+	const openCreate = () => {
+		if (canCreate) setEditor({ mode: 'create' })
 	}
 
 	// "/" — qidiruv, "N" — yangi mahsulot (matn yozilmayotganda, panel yopiq bo'lsa)
@@ -102,27 +109,21 @@ const ProductsView = () => {
 			if (event.key === '/') {
 				event.preventDefault()
 				searchRef.current?.focus()
-			} else if (event.key.toLowerCase() === 'n') {
+			} else if (event.key.toLowerCase() === 'n' && canCreate) {
 				event.preventDefault()
 				setEditor({ mode: 'create' })
 			}
 		}
 		window.addEventListener('keydown', onKeyDown)
 		return () => window.removeEventListener('keydown', onKeyDown)
-	}, [])
+	}, [canCreate])
 
-	useEffect(() => {
-		if (!toast) return
-		const timer = setTimeout(() => setToast(null), 3200)
-		return () => clearTimeout(timer)
-	}, [toast])
-	const notify = (text: string) => setToast({ id: Date.now(), text })
 
 	const q = query.trim().toLowerCase()
 	const searched = products.filter(
 		product =>
 			(category === 'all' || product.category === category) &&
-			(!q || `${product.name} ${product.brand} ${product.sku} ${product.id}`.toLowerCase().includes(q))
+			(!q || `${product.name} ${product.brand} ${product.sku} ${product.slug}`.toLowerCase().includes(q))
 	)
 	const statusCounts = {
 		all: searched.length,
@@ -130,79 +131,47 @@ const ProductsView = () => {
 	} as Record<StatusFilter, number>
 	const visible = searched.filter(product => status === 'all' || product.status === status).sort(sorters[sort])
 
-	const save = async (draft: ProductDraft, existing?: AdminProduct) => {
-		const now = nowIso()
-		const price = parseAmount(draft.price)
-		const oldPrice = parseAmount(draft.oldPrice)
-		const fields = {
-			name: draft.name.trim(),
-			brand: draft.brand.trim(),
-			category: draft.category,
-			description: draft.description.trim(),
-			price,
-			oldPrice: Number.isFinite(oldPrice) && oldPrice > price ? oldPrice : price,
-			stock: parseAmount(draft.stock),
-			sku: draft.sku.trim(),
-			status: draft.status,
-			images: draft.images,
-			specs: cleanSpecs(draft.specs),
-			updatedAt: now,
-		}
+	const save = async (draft: ProductDraft, existing?: AdminProduct): Promise<SaveOutcome> => {
+		const uploaded = await uploadImages(draft.images, 'product')
+		if (!uploaded.ok) return { error: uploaded.error, fields: { images: uploaded.error } }
 
-		// Namunaviy "tarmoq" kechikishi — haqiqiy saqlash shu yerga keladi
-		await new Promise(resolve => setTimeout(resolve, 450))
+		const input = draftToInput(draft, uploaded.images.map(toImageInput))
+		const result = existing ? await updateProduct(existing.id, input) : await createProduct(input)
+		if (!result.ok) return { error: result.error, fields: result.fields }
 
-		if (existing) {
-			const next = products.map(product => (product.id === existing.id ? { ...product, ...fields } : product))
-			releaseImages(existing.images.filter(image => !draft.images.some(kept => kept.id === image.id)), next)
-			setProducts(next)
-			notify(`«${fields.name}» saqlandi`)
-		} else {
-			const base = slugify(`${fields.brand} ${fields.name}`) || 'mahsulot'
-			let id = base
-			for (let index = 2; products.some(product => product.id === id); index++) id = `${base}-${index}`
-			setProducts(list => [{ id, ...fields, createdAt: now }, ...list])
-			setSort('updated')
-			notify(`«${fields.name}» qo'shildi · ${categoryLabel(fields.category)}`)
-		}
 		setEditor(null)
+		if (existing) notify(`«${input.name}» saqlandi`)
+		else {
+			setSort('updated')
+			notify(`«${input.name}» qo'shildi · ${categories.find(item => item.id === input.category)?.label ?? ''}`)
+		}
 	}
+
+	/** Optimistic o'zgarish + Server Action; xato bo'lsa ro'yxat server holatiga qaytadi */
+	const mutate = (change: OptimisticChange | null, action: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
+		startTransition(async () => {
+			if (change) applyOptimistic(change)
+			const result = await action()
+			notify(result.ok ? success : (result.error ?? 'Xatolik yuz berdi'), result.ok ? 'success' : 'error')
+		})
 
 	const actions: ProductActions = {
 		onEdit: product => setEditor({ mode: 'edit', product }),
-		onDuplicate: product => {
-			const now = nowIso()
-			let id = `${product.id}-nusxa`
-			for (let index = 2; products.some(item => item.id === id); index++) id = `${product.id}-nusxa-${index}`
-			const copy: AdminProduct = {
-				...product,
-				id,
-				name: `${product.name} (nusxa)`,
-				sku: product.sku ? `${product.sku}-COPY` : '',
-				status: 'draft',
-				images: product.images.map(image => ({ ...image, id: `${image.id}-${id}` })),
-				createdAt: now,
-				updatedAt: now,
-			}
-			setProducts(list => [copy, ...list])
-			notify('Nusxa qoralama sifatida yaratildi')
-		},
+		onDuplicate: product => mutate(null, () => duplicateProduct(product.id), 'Nusxa qoralama sifatida yaratildi'),
 		onToggleArchive: product => {
-			const archived = product.status === 'archived'
-			setProducts(list =>
-				list.map(item => (item.id === product.id ? { ...item, status: archived ? 'draft' : 'archived', updatedAt: nowIso() } : item))
+			const next: ProductStatus = product.status === 'archived' ? 'draft' : 'archived'
+			mutate(
+				{ type: 'status', id: product.id, status: next },
+				() => setProductStatus(product.id, next),
+				next === 'archived' ? `«${product.name}» arxivlandi` : `«${product.name}» qoralamaga qaytarildi`
 			)
-			notify(archived ? `«${product.name}» qoralamaga qaytarildi` : `«${product.name}» arxivlandi`)
 		},
 		onDelete: product => setDeleting(product),
 	}
 
 	const confirmDelete = (product: AdminProduct) => {
-		const next = products.filter(item => item.id !== product.id)
-		releaseImages(product.images, next)
-		setProducts(next)
 		setDeleting(null)
-		notify(`«${product.name}» o'chirildi`)
+		mutate({ type: 'delete', id: product.id }, () => deleteProduct(product.id), `«${product.name}» o'chirildi`)
 	}
 
 	const resetFilters = () => {
@@ -218,7 +187,7 @@ const ProductsView = () => {
 				title='Mahsulotlar'
 				description="Katalogni boshqaring: qo'shing, tahrirlang, arxivlang. Har bir mahsulotga 10 tagacha rasm."
 				action={
-					<Button onClick={() => setEditor({ mode: 'create' })} className='h-9'>
+					<Button onClick={openCreate} disabled={!canCreate} className='h-9'>
 						<Plus />
 						Yangi mahsulot
 						<kbd className='rounded border border-background/30 px-1 font-mono text-[10px] opacity-70'>N</kbd>
@@ -233,6 +202,7 @@ const ProductsView = () => {
 					status={status}
 					onStatusChange={setStatus}
 					statusCounts={statusCounts}
+					categories={categories}
 					category={category}
 					onCategoryChange={setCategory}
 					query={query}
@@ -244,12 +214,24 @@ const ProductsView = () => {
 					searchRef={searchRef}
 				/>
 
-				{products.length === 0 ? (
+				{!canCreate && products.length === 0 ? (
+					<EmptyState
+						icon={<FolderPlus className='size-5' />}
+						title="Katalog bo'sh"
+						text="Mahsulot qo'shishdan oldin kamida bitta kategoriya yarating — yoki namunaviy katalogni import qiling."
+						action={
+							<div className='flex flex-col items-center gap-3'>
+								<Button nativeButton={false} render={<Link href='/admin/categories' />}>Kategoriya yaratish</Button>
+								<ImportSampleButton />
+							</div>
+						}
+					/>
+				) : products.length === 0 ? (
 					<EmptyState
 						icon={<PackagePlus className='size-5' />}
 						title="Katalog bo'sh"
 						text="Birinchi mahsulotni qo'shing — u shu yerda paydo bo'ladi."
-						action={<Button onClick={() => setEditor({ mode: 'create' })}>Mahsulot qo&apos;shish</Button>}
+						action={<Button onClick={openCreate}>Mahsulot qo&apos;shish</Button>}
 					/>
 				) : visible.length === 0 ? (
 					<EmptyState
@@ -269,25 +251,14 @@ const ProductsView = () => {
 				)}
 
 				<p className='px-1 font-mono text-[11px] text-muted-foreground'>
-					{visible.length} / {products.length} ta · namunaviy rejim — o&apos;zgarishlar sahifa yangilanguncha saqlanadi
+					{visible.length} / {products.length} ta
 				</p>
 			</div>
 
-			<ProductEditor state={editor} onClose={() => setEditor(null)} onSave={save} />
+			<ProductEditor state={editor} categories={categories} onClose={() => setEditor(null)} onSave={save} />
 			<DeleteDialog product={deleting} onClose={() => setDeleting(null)} onConfirm={confirmDelete} />
 
-			{toast && (
-				<div
-					key={toast.id}
-					role='status'
-					className='fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-sm animate-in items-center gap-2.5 rounded-xl border bg-foreground px-4 py-3 text-sm text-background shadow-2xl fade-in slide-in-from-bottom-4 sm:inset-x-auto sm:right-6 sm:bottom-6'
-				>
-					<span className='flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white'>
-						<Check className='size-3' />
-					</span>
-					<span className='min-w-0 truncate'>{toast.text}</span>
-				</div>
-			)}
+			<AdminToast toast={toast} onClose={dismiss} />
 		</>
 	)
 }
@@ -297,7 +268,7 @@ const EmptyState = ({ icon, title, text, action }: { icon: ReactNode; title: str
 		<span className='flex size-11 items-center justify-center rounded-xl border bg-background text-muted-foreground'>{icon}</span>
 		<div className='space-y-1'>
 			<p className='font-medium'>{title}</p>
-			<p className='text-sm text-muted-foreground'>{text}</p>
+			<p className='max-w-sm text-sm text-muted-foreground'>{text}</p>
 		</div>
 		{action}
 	</div>

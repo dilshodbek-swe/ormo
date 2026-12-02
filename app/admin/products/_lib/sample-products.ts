@@ -1,4 +1,4 @@
-import { catalogProducts } from '@/lib/data/catalog'
+import { catalogCategories, catalogProducts } from '@/lib/data/catalog'
 import { getProduct } from '@/lib/data/product-details'
 import { type AdminProduct, type ProductStatus, suggestSku } from './types'
 
@@ -20,9 +20,11 @@ export const sampleProducts: AdminProduct[] = catalogProducts.map((product, inde
 
 	return {
 		id: product.id,
+		slug: product.id,
 		name: product.name,
 		brand: product.brand,
 		category: product.category,
+		categoryTitle: catalogCategories.find(item => item.id === product.category)?.label ?? product.category,
 		description: details?.description ?? '',
 		price: product.price,
 		oldPrice: product.oldPrice,

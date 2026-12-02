@@ -13,8 +13,9 @@ import {
 	type AdminProduct,
 	draftFromProduct,
 	emptyDraft,
+	type CategoryOption,
+	type DraftErrors,
 	parseAmount,
-	PRODUCT_CATEGORIES,
 	PRODUCT_STATUS,
 	type ProductDraft,
 	type ProductStatus,
@@ -26,15 +27,18 @@ import SpecsTable from './specs-table'
 
 export type EditorState = { mode: 'create' } | { mode: 'edit'; product: AdminProduct } | null
 
+/** Saqlash natijasi: muvaffaqiyatli bo'lsa — undefined, aks holda umumiy xato va maydon xatolari */
+export type SaveOutcome = { error: string; fields?: Record<string, string> } | undefined
+
 interface ProductEditorProps {
 	state: EditorState
+	categories: CategoryOption[]
 	onClose: () => void
-	/** Saqlash; xato bo'lsa matn qaytaradi */
-	onSave: (draft: ProductDraft, product?: AdminProduct) => Promise<void>
+	onSave: (draft: ProductDraft, product?: AdminProduct) => Promise<SaveOutcome>
 }
 
 /** O'ngdan chiqadigan keng panel: yaratish va tahrirlash uchun bitta forma */
-const ProductEditor = ({ state, onClose, onSave }: ProductEditorProps) => {
+const ProductEditor = ({ state, categories, onClose, onSave }: ProductEditorProps) => {
 	const [guardOpen, setGuardOpen] = useState(false)
 	const dirtyRef = useRef(false)
 
@@ -50,6 +54,7 @@ const ProductEditor = ({ state, onClose, onSave }: ProductEditorProps) => {
 					<EditorForm
 						key={state.mode === 'edit' ? state.product.id : 'new'}
 						product={state.mode === 'edit' ? state.product : undefined}
+						categories={categories}
 						onSave={onSave}
 						onCancel={requestClose}
 						onDirtyChange={dirty => {
@@ -72,6 +77,7 @@ const ProductEditor = ({ state, onClose, onSave }: ProductEditorProps) => {
 
 interface EditorFormProps {
 	product?: AdminProduct
+	categories: CategoryOption[]
 	onSave: ProductEditorProps['onSave']
 	onCancel: () => void
 	onDirtyChange: (dirty: boolean) => void
@@ -79,14 +85,18 @@ interface EditorFormProps {
 	onGuard: (discard: boolean) => void
 }
 
-const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGuard }: EditorFormProps) => {
-	const [initial] = useState(() => (product ? draftFromProduct(product) : emptyDraft()))
+const EditorForm = ({ product, categories, onSave, onCancel, onDirtyChange, guardOpen, onGuard }: EditorFormProps) => {
+	const [initial] = useState(() => (product ? draftFromProduct(product) : emptyDraft(categories[0]?.id)))
 	const [draft, setDraft] = useState(initial)
 	const [submitted, setSubmitted] = useState(false)
 	const [saving, setSaving] = useState(false)
+	/** Serverdan qaytgan xatolar — maydon o'zgarguncha ko'rinadi */
+	const [serverError, setServerError] = useState<{ message: string; fields: DraftErrors } | null>(null)
 	const formRef = useRef<HTMLFormElement>(null)
 
-	const errors = submitted ? validateDraft(draft) : {}
+	const errors: DraftErrors = { ...serverError?.fields, ...(submitted ? validateDraft(draft) : {}) }
+	// Kategoriyasi o'chirilgan mahsulot: qiymat ro'yxatda yo'q
+	const categoryMissing = Boolean(draft.category) && !categories.some(category => category.id === draft.category)
 	const dirty = JSON.stringify({ ...draft, images: draft.images.map(image => image.id) }) !==
 		JSON.stringify({ ...initial, images: initial.images.map(image => image.id) })
 
@@ -94,24 +104,30 @@ const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGua
 		onDirtyChange(dirty)
 	}, [dirty, onDirtyChange])
 
-	// Yopilganda (saqlanmasdan) shu sessiyada tanlangan fayllarning blob URL'larini bo'shatamiz
+	// Yopilganda shu sessiyada tanlangan fayllarning blob URL'larini bo'shatamiz (saqlangan bo'lsa ham —
+	// saqlangach rasmlar serverdagi manzil bilan ko'rsatiladi)
 	const draftRef = useRef(draft)
 	useEffect(() => {
 		draftRef.current = draft
 	}, [draft])
-	const savedRef = useRef(false)
 	useEffect(
 		() => () => {
-			if (savedRef.current) return
-			const kept = new Set(initial.images.map(image => image.url))
 			draftRef.current.images.forEach(image => {
-				if (image.url.startsWith('blob:') && !kept.has(image.url)) URL.revokeObjectURL(image.url)
+				if (image.url.startsWith('blob:')) URL.revokeObjectURL(image.url)
 			})
 		},
-		[initial]
+		[]
 	)
 
-	const set = <K extends keyof ProductDraft>(key: K, value: ProductDraft[K]) => setDraft(current => ({ ...current, [key]: value }))
+	const set = <K extends keyof ProductDraft>(key: K, value: ProductDraft[K]) => {
+		setDraft(current => ({ ...current, [key]: value }))
+		setServerError(current => {
+			if (!current?.fields[key]) return current
+			const fields = { ...current.fields }
+			delete fields[key]
+			return { ...current, fields }
+		})
+	}
 
 	const submit = async (event?: FormEvent) => {
 		event?.preventDefault()
@@ -124,9 +140,10 @@ const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGua
 			return
 		}
 		setSaving(true)
-		savedRef.current = true
-		await onSave(draft, product)
+		setServerError(null)
+		const outcome = await onSave(draft, product)
 		setSaving(false)
+		if (outcome) setServerError({ message: outcome.error, fields: (outcome.fields ?? {}) as DraftErrors })
 	}
 
 	const price = parseAmount(draft.price)
@@ -154,7 +171,7 @@ const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGua
 					{draft.name.trim() || (product ? product.name : 'Nomsiz mahsulot')}
 				</SheetTitle>
 				<SheetDescription className='mt-0.5 font-mono text-xs'>
-					{product ? `/${product.id}` : "Saqlangach do'kon katalogiga qo'shiladi"}
+					{product ? `/shop/${product.slug}` : "Saqlangach do'kon katalogiga qo'shiladi"}
 				</SheetDescription>
 			</div>
 
@@ -192,20 +209,28 @@ const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGua
 								/>
 							</FormField>
 						</div>
-						<FormField id='product-category' label='Kategoriya'>
-							<select
-								id='product-category'
-								value={draft.category}
-								onChange={event => set('category', event.target.value as ProductDraft['category'])}
-								className='h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30'
-							>
-								{PRODUCT_CATEGORIES.map(category => (
-									<option key={category.id} value={category.id}>
-										{category.label}
-									</option>
-								))}
-							</select>
-						</FormField>
+						<div data-field='category'>
+							<FormField id='product-category' label='Kategoriya' error={errors.category}>
+								<select
+									id='product-category'
+									value={categoryMissing ? '' : draft.category}
+									onChange={event => set('category', event.target.value)}
+									aria-invalid={Boolean(errors.category)}
+									className='h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive dark:bg-input/30'
+								>
+									{(!draft.category || categoryMissing) && (
+										<option value='' disabled>
+											Tanlang…
+										</option>
+									)}
+									{categories.map(category => (
+										<option key={category.id} value={category.id}>
+											{category.label}
+										</option>
+									))}
+								</select>
+							</FormField>
+						</div>
 						<div className='sm:col-span-2'>
 							<FormField
 								id='product-description'
@@ -369,11 +394,18 @@ const EditorForm = ({ product, onSave, onCancel, onDirtyChange, guardOpen, onGua
 					</div>
 				) : (
 					<div className='flex items-center gap-3'>
-						<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
-							<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
-							<span className='truncate'>{dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
-							<kbd className='hidden rounded border bg-background px-1 font-mono text-[10px] sm:inline'>Ctrl ↵</kbd>
-						</span>
+						{serverError ? (
+							<span role='alert' className='flex min-w-0 flex-1 items-center gap-2 text-xs text-destructive'>
+								<span className='size-1.5 shrink-0 rounded-full bg-destructive' />
+								<span className='line-clamp-2'>{serverError.message}</span>
+							</span>
+						) : (
+							<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
+								<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
+								<span className='truncate'>{saving ? 'Saqlanmoqda…' : dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
+								<kbd className='hidden rounded border bg-background px-1 font-mono text-[10px] sm:inline'>Ctrl ↵</kbd>
+							</span>
+						)}
 						<Button type='button' variant='outline' onClick={onCancel}>
 							Bekor qilish
 						</Button>

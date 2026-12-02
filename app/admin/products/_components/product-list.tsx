@@ -1,7 +1,7 @@
 'use client'
 
 import { cn, formatPrice, formatRelative } from '@/lib/utils'
-import { type AdminProduct, categoryLabel, getProductDiscount, MAX_IMAGES } from '../_lib/types'
+import { type AdminProduct, getProductDiscount, MAX_IMAGES } from '../_lib/types'
 import { ProductImg, type ProductActions, ProductMenu, StatusPill, StockMeter } from './product-bits'
 
 const COLUMNS = 'md:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_9rem_8rem_6rem_2rem]'
@@ -50,7 +50,7 @@ const ProductList = ({ products, actions }: { products: AdminProduct[]; actions:
 						</div>
 						<p className='hidden truncate text-sm md:block'>
 							{product.brand}
-							<span className='block text-xs text-muted-foreground'>{categoryLabel(product.category)}</span>
+							<span className='block text-xs text-muted-foreground'>{product.categoryTitle}</span>
 						</p>
 						<p className='text-right font-mono text-sm tabular-nums'>
 							{formatPrice(product.price)}
