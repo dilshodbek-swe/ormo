@@ -1,4 +1,3 @@
-import type { ProductCategory } from '@/lib/data/products'
 import { slugify } from '@/lib/utils'
 
 /*
@@ -23,14 +22,6 @@ export interface CategoryOption {
 	id: string
 	label: string
 }
-
-/** Statik kategoriyalar — hozircha faqat kuponlar (namunaviy rejim) uchun */
-export const PRODUCT_CATEGORIES: { id: ProductCategory; label: string }[] = [
-	{ id: 'cameras', label: 'Kameralar' },
-	{ id: 'drones', label: 'Dronlar' },
-	{ id: 'stabilizers', label: 'Stabilizatorlar' },
-	{ id: 'accessories', label: 'Aksessuarlar' },
-]
 
 
 /** Kam qolgan deb hisoblanadigan qoldiq */

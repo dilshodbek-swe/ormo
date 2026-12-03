@@ -5,7 +5,7 @@ import { type ReactNode, useState } from 'react'
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn, formatPrice } from '@/lib/utils'
-import { PRODUCT_CATEGORIES } from '../../products/_lib/types'
+import type { CategoryOption } from '../../products/_lib/types'
 import { type Coupon, type CouponStatus, formatValue, STATUS_META, timeHint, timeProgress } from '../_lib/types'
 
 export interface CouponActions {
@@ -22,6 +22,8 @@ interface CouponTicketProps {
 	/** Tahrirlagichdagi jonli ko'rinish — menyu va nusxa tugmasisiz */
 	preview?: boolean
 	actions?: CouponActions
+	/** Kategoriya nomlari (slug → nom) uchun */
+	categoryOptions?: CategoryOption[]
 }
 
 /** Holatga qarab chap "qirqim" (stub) ko'rinishi */
@@ -43,12 +45,12 @@ const dateLabel = (value: string) => {
  * Kupon — haqiqiy chipta kabi: chapda qiymat, perforatsiyali kesik (yuqori/pastki o'yiqlar bilan),
  * o'ngda kod, shartlar, ishlatilish va vaqt chiziqlari.
  */
-const CouponTicket = ({ coupon, status, today, preview = false, actions }: CouponTicketProps) => {
+const CouponTicket = ({ coupon, status, today, preview = false, actions, categoryOptions = [] }: CouponTicketProps) => {
 	const [copied, setCopied] = useState(false)
 	const dimmed = status === 'expired' || status === 'exhausted'
 	const progress = timeProgress(coupon, today)
 	const usage = coupon.maxUses ? Math.min(coupon.uses / coupon.maxUses, 1) : null
-	const categories = coupon.categories.map(id => PRODUCT_CATEGORIES.find(item => item.id === id)?.label ?? id)
+	const categories = coupon.categories.map(id => categoryOptions.find(item => item.id === id)?.label ?? id)
 
 	const copy = async () => {
 		await navigator.clipboard.writeText(coupon.code)

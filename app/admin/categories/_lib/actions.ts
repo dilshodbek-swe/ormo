@@ -8,6 +8,7 @@ import { type ActionResult, fail, SAVE_FAILED } from '@/lib/action-result'
 import { requireAdmin } from '@/lib/auth/require-admin'
 import { duplicateKeyField, imageKeys, releaseImages, resolveImages } from '@/lib/db/catalog'
 import { CategoryModel } from '@/lib/db/models/category'
+import { CouponModel } from '@/lib/db/models/coupon'
 import { ProductModel } from '@/lib/db/models/product'
 import { connectDB } from '@/lib/db/mongoose'
 import { categoryInputSchema, fieldErrors, slugSchema } from '@/lib/validation/catalog'
@@ -131,7 +132,8 @@ export const reorderCategories = async (slugs: unknown): Promise<ActionResult> =
 
 /**
  * O'chirish. Kategoriyada mahsulot bo'lsa, ular `moveTo` kategoriyasiga ko'chiriladi —
- * ko'chirish va o'chirish bitta tranzaksiyada (yarim yo'lda to'xtab, mahsulot "egasiz" qolmaydi).
+ * ko'chirish, kuponlarni yangilash va o'chirish bitta tranzaksiyada (yarim yo'lda to'xtab,
+ * mahsulot "egasiz" yoki kupon noto'g'ri kategoriyaga bog'langan holda qolmaydi).
  */
 export const deleteCategory = async (slug: unknown, moveTo?: unknown): Promise<ActionResult<{ moved: number }>> => {
 	await requireAdmin()
@@ -154,13 +156,25 @@ export const deleteCategory = async (slug: unknown, moveTo?: unknown): Promise<A
 			if (!category) return fail(NOT_FOUND)
 
 			const count = await ProductModel.countDocuments({ category: category._id }).session(session)
+			let destinationId: mongoose.Types.ObjectId | null = null
 			if (count > 0) {
 				if (!target?.success) return fail(`Kategoriyada ${count} ta mahsulot bor — ularni qayerga ko'chirishni tanlang`)
 				const destination = await CategoryModel.findOne({ slug: target.data }, { _id: 1 }).session(session).lean<{ _id: mongoose.Types.ObjectId }>()
 				if (!destination) return fail("Ko'chiriladigan kategoriya topilmadi")
 				const result = await ProductModel.updateMany({ category: category._id }, { $set: { category: destination._id } }, { session })
 				moved = result.modifiedCount
+				destinationId = destination._id
 			}
+
+			// Shu kategoriyaga cheklangan kuponlar: mahsulotlar bilan birga yangi kategoriyaga o'tadi.
+			// Ko'chirish bo'lmasa va kupon faqat shu kategoriyaga edi — u "barcha kategoriyalar"ga
+			// aylanib ketmasligi uchun to'xtatiladi (admin keyin qayta sozlaydi)
+			if (destinationId) {
+				await CouponModel.updateMany({ categories: category._id }, { $addToSet: { categories: destinationId } }, { session })
+			} else {
+				await CouponModel.updateMany({ categories: [category._id] }, { $set: { paused: true } }, { session })
+			}
+			await CouponModel.updateMany({ categories: category._id }, { $pull: { categories: category._id } }, { session })
 
 			await CategoryModel.deleteOne({ _id: category._id }, { session })
 			imageKey = imageKeys([category.image])[0] ?? null

@@ -9,10 +9,11 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { cn, formatPrice } from '@/lib/utils'
-import { PRODUCT_CATEGORIES } from '../../products/_lib/types'
+import type { CategoryOption } from '../../products/_lib/types'
 import {
 	type Coupon,
 	type CouponDraft,
+	type CouponErrors,
 	draftFromCoupon,
 	emptyCouponDraft,
 	generateCode,
@@ -26,14 +27,18 @@ import CouponTicket from './coupon-ticket'
 
 export type CouponEditorState = { mode: 'create' } | { mode: 'edit'; coupon: Coupon } | null
 
+/** Saqlash natijasi: muvaffaqiyatli bo'lsa — undefined, aks holda umumiy xato va maydon xatolari */
+export type CouponSaveOutcome = { error: string; fields?: Record<string, string> } | undefined
+
 interface CouponEditorProps {
 	state: CouponEditorState
+	categories: CategoryOption[]
 	takenCodes: (exceptId?: string) => string[]
 	onClose: () => void
-	onSave: (draft: CouponDraft, coupon?: Coupon) => Promise<void>
+	onSave: (draft: CouponDraft, coupon?: Coupon) => Promise<CouponSaveOutcome>
 }
 
-const CouponEditor = ({ state, takenCodes, onClose, onSave }: CouponEditorProps) => (
+const CouponEditor = ({ state, categories, takenCodes, onClose, onSave }: CouponEditorProps) => (
 	<Sheet open={Boolean(state)} onOpenChange={open => !open && onClose()}>
 		<SheetContent className='w-full gap-0 overflow-hidden p-0 data-[side=right]:sm:max-w-xl'>
 			{state && (
@@ -41,6 +46,7 @@ const CouponEditor = ({ state, takenCodes, onClose, onSave }: CouponEditorProps)
 					key={state.mode === 'edit' ? state.coupon.id : 'new'}
 					coupon={state.mode === 'edit' ? state.coupon : undefined}
 					taken={takenCodes(state.mode === 'edit' ? state.coupon.id : undefined)}
+					categories={categories}
 					onSave={onSave}
 					onCancel={onClose}
 				/>
@@ -61,18 +67,22 @@ const FIXED_PRESETS = [50_000, 100_000, 250_000, 500_000]
 interface EditorFormProps {
 	coupon?: Coupon
 	taken: string[]
+	categories: CategoryOption[]
 	onSave: CouponEditorProps['onSave']
 	onCancel: () => void
 }
 
-const EditorForm = ({ coupon, taken, onSave, onCancel }: EditorFormProps) => {
+const EditorForm = ({ coupon, taken, categories, onSave, onCancel }: EditorFormProps) => {
 	const [initial] = useState(() => (coupon ? draftFromCoupon(coupon) : { ...emptyCouponDraft(), code: generateCode() }))
 	const [draft, setDraft] = useState(initial)
 	const [submitted, setSubmitted] = useState(false)
 	const [saving, setSaving] = useState(false)
+	/** Serverdan qaytgan xato — forma o'zgarguncha ko'rinadi (qaysi qiymatlar uchun qaytgani bilan birga) */
+	const [savedError, setSavedError] = useState<{ message: string; fields: CouponErrors; draft: CouponDraft } | null>(null)
+	const serverError = savedError?.draft === draft ? savedError : null
 
 	const uses = coupon?.uses ?? 0
-	const errors = submitted ? validateCoupon(draft, taken, uses) : {}
+	const errors: CouponErrors = { ...serverError?.fields, ...(submitted ? validateCoupon(draft, taken, uses) : {}) }
 	const codeTaken = taken.includes(draft.code)
 	const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
 	const set = <K extends keyof CouponDraft>(key: K, value: CouponDraft[K]) => setDraft(current => ({ ...current, [key]: value }))
@@ -110,8 +120,9 @@ const EditorForm = ({ coupon, taken, onSave, onCancel }: EditorFormProps) => {
 		setSubmitted(true)
 		if (Object.keys(validateCoupon(draft, taken, uses)).length) return
 		setSaving(true)
-		await onSave(draft, coupon)
+		const outcome = await onSave(draft, coupon)
 		setSaving(false)
+		if (outcome) setSavedError({ message: outcome.error, fields: (outcome.fields ?? {}) as CouponErrors, draft })
 	}
 
 	return (
@@ -137,7 +148,7 @@ const EditorForm = ({ coupon, taken, onSave, onCancel }: EditorFormProps) => {
 			<div className='flex-1 space-y-7 overflow-y-auto p-5'>
 				{/* Jonli chipta */}
 				<div className='rounded-xl bg-[radial-gradient(var(--color-border)_1px,transparent_1px)] bg-size-[14px_14px] p-3'>
-					<CouponTicket coupon={previewCoupon} status={getStatus(previewCoupon, today)} today={today} preview />
+					<CouponTicket coupon={previewCoupon} status={getStatus(previewCoupon, today)} today={today} categoryOptions={categories} preview />
 					<p className='mt-2.5 text-center text-xs text-muted-foreground'>
 						Masalan, {formatPrice(sampleCart)}lik savatda:{' '}
 						<span className='font-mono font-medium text-foreground'>−{formatPrice(sampleDiscount)}</span>
@@ -268,7 +279,7 @@ const EditorForm = ({ coupon, taken, onSave, onCancel }: EditorFormProps) => {
 							<CategoryChip active={draft.categories.length === 0} onClick={() => set('categories', [])}>
 								Hammasi
 							</CategoryChip>
-							{PRODUCT_CATEGORIES.map(category => {
+							{categories.map(category => {
 								const active = draft.categories.includes(category.id)
 								return (
 									<CategoryChip
@@ -336,11 +347,18 @@ const EditorForm = ({ coupon, taken, onSave, onCancel }: EditorFormProps) => {
 			</div>
 
 			<div className='flex items-center gap-3 border-t bg-muted/30 p-4'>
-				<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
-					<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
-					<span className='truncate'>{dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
-					<kbd className='hidden rounded border bg-background px-1 font-mono text-[10px] sm:inline'>Ctrl ↵</kbd>
-				</span>
+				{serverError ? (
+					<span role='alert' className='flex min-w-0 flex-1 items-center gap-2 text-xs text-destructive'>
+						<span className='size-1.5 shrink-0 rounded-full bg-destructive' />
+						<span className='line-clamp-2'>{serverError.message}</span>
+					</span>
+				) : (
+					<span className='flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground'>
+						<span className={cn('size-1.5 shrink-0 rounded-full', dirty ? 'bg-amber-500' : 'bg-emerald-500')} />
+						<span className='truncate'>{saving ? 'Saqlanmoqda…' : dirty ? "Saqlanmagan o'zgarishlar" : "O'zgarish yo'q"}</span>
+						<kbd className='hidden rounded border bg-background px-1 font-mono text-[10px] sm:inline'>Ctrl ↵</kbd>
+					</span>
+				)}
 				<Button type='button' variant='outline' onClick={onCancel}>
 					Bekor qilish
 				</Button>

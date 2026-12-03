@@ -1,39 +1,57 @@
 'use client'
 
-import { Check, Plus, Search, TicketPercent } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Plus, Search, TicketPercent } from 'lucide-react'
+import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react'
 
 import PageHeader from '@/components/shared/page-header'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { sampleCoupons } from '../_lib/sample-coupons'
-import { type Coupon, type CouponDraft, type CouponStatus, getStatus, parseNumber, STATUS_META, STATUS_ORDER, todayKey } from '../_lib/types'
-import CouponEditor, { type CouponEditorState } from './coupon-editor'
+import AdminToast, { useToast } from '../../_components/admin-toast'
+import type { CategoryOption } from '../../products/_lib/types'
+import { createCoupon, deleteCoupon, duplicateCoupon, setCouponPaused, updateCoupon } from '../_lib/actions'
+import {
+	type Coupon,
+	type CouponDraft,
+	couponDraftToInput,
+	type CouponStatus,
+	getStatus,
+	STATUS_META,
+	STATUS_ORDER,
+	todayKey,
+} from '../_lib/types'
+import CouponEditor, { type CouponEditorState, type CouponSaveOutcome } from './coupon-editor'
 import CouponTicket, { type CouponActions } from './coupon-ticket'
 import CouponsStats from './coupons-stats'
 import DeleteCouponDialog from './delete-coupon-dialog'
 
+/** Server javobini kutmasdan darhol ko'rsatiladigan o'zgarishlar */
+type OptimisticChange = { type: 'paused'; id: string; paused: boolean } | { type: 'delete'; id: string }
+
+const applyChange = (list: Coupon[], change: OptimisticChange) =>
+	change.type === 'delete'
+		? list.filter(coupon => coupon.id !== change.id)
+		: list.map(coupon => (coupon.id === change.id ? { ...coupon, paused: change.paused } : coupon))
+
+interface CouponsViewProps {
+	coupons: Coupon[]
+	categories: CategoryOption[]
+}
+
 /**
- * Kuponlar (namunaviy rejim): yaratish, tahrirlash, to'xtatish, nusxa va o'chirish shu sahifa xotirasida.
- * Holat (faol/rejalashtirilgan/tugagan...) sanalardan va limitdan avtomatik hisoblanadi.
- * Backend ulanganda har bir amal — `requireAdmin()` bilan himoyalangan Server Action.
+ * Kuponlar CRUD. Ro'yxat serverdan keladi; har bir amal — `requireAdmin()` bilan himoyalangan
+ * Server Action (`_lib/actions.ts`). Holat (faol/rejalashtirilgan/tugagan...) sanalardan va limitdan
+ * avtomatik hisoblanadi. To'xtatish va o'chirish darhol ko'rinadi (optimistic), xato bo'lsa qaytariladi.
  */
-const CouponsView = () => {
-	const [coupons, setCoupons] = useState(sampleCoupons)
+const CouponsView = ({ coupons: serverCoupons, categories }: CouponsViewProps) => {
+	const [coupons, applyOptimistic] = useOptimistic(serverCoupons, applyChange)
+	const [, startTransition] = useTransition()
 	const [status, setStatus] = useState<CouponStatus | 'all'>('all')
 	const [query, setQuery] = useState('')
 	const [editor, setEditor] = useState<CouponEditorState>(null)
 	const [deleting, setDeleting] = useState<Coupon | null>(null)
-	const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
+	const { toast, notify, dismiss } = useToast()
 	const searchRef = useRef<HTMLInputElement>(null)
 	const today = todayKey()
-
-	useEffect(() => {
-		if (!toast) return
-		const timer = setTimeout(() => setToast(null), 3200)
-		return () => clearTimeout(timer)
-	}, [toast])
-	const notify = (text: string) => setToast({ id: Date.now(), text })
 
 	// "/" — qidiruv, "N" — yangi kupon
 	useEffect(() => {
@@ -66,63 +84,36 @@ const CouponsView = () => {
 				STATUS_ORDER.indexOf(statuses[a.id]) - STATUS_ORDER.indexOf(statuses[b.id]) || b.startsAt.localeCompare(a.startsAt)
 		)
 
-	const save = async (draft: CouponDraft, existing?: Coupon) => {
-		await new Promise(resolve => setTimeout(resolve, 400)) // namunaviy "tarmoq"
-		const fields = {
-			code: draft.code,
-			description: draft.description.trim(),
-			type: draft.type,
-			value: parseNumber(draft.value),
-			minOrder: parseNumber(draft.minOrder) || 0,
-			maxUses: draft.maxUses.trim() ? parseNumber(draft.maxUses) : null,
-			onePerCustomer: draft.onePerCustomer,
-			firstOrderOnly: draft.firstOrderOnly,
-			categories: draft.categories,
-			startsAt: draft.startsAt,
-			endsAt: draft.endsAt || null,
-			paused: draft.paused,
-		}
-		if (existing) {
-			setCoupons(list => list.map(coupon => (coupon.id === existing.id ? { ...coupon, ...fields } : coupon)))
-			notify(`${fields.code} saqlandi`)
-		} else {
-			setCoupons(list => [
-				{ ...fields, id: `cpn_${crypto.randomUUID().slice(0, 8)}`, uses: 0, discountGiven: 0, revenue: 0, createdAt: new Date().toISOString() },
-				...list,
-			])
-			notify(`${fields.code} yaratildi`)
-		}
+	const save = async (draft: CouponDraft, existing?: Coupon): Promise<CouponSaveOutcome> => {
+		const input = couponDraftToInput(draft)
+		const result = existing ? await updateCoupon(existing.id, input) : await createCoupon(input)
+		if (!result.ok) return { error: result.error, fields: result.fields }
 		setEditor(null)
+		notify(existing ? `${input.code} saqlandi` : `${input.code} yaratildi`)
 	}
 
-	const togglePause = (coupon: Coupon) => {
-		setCoupons(list => list.map(item => (item.id === coupon.id ? { ...item, paused: !item.paused } : item)))
-		notify(coupon.paused ? `${coupon.code} yana ishlaydi` : `${coupon.code} to'xtatildi`)
-	}
+	/** Optimistic o'zgarish + Server Action; xato bo'lsa ro'yxat server holatiga qaytadi */
+	const mutate = (change: OptimisticChange | null, action: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
+		startTransition(async () => {
+			if (change) applyOptimistic(change)
+			const result = await action()
+			notify(result.ok ? success : (result.error ?? 'Xatolik yuz berdi'), result.ok ? 'success' : 'error')
+		})
+
+	const togglePause = (coupon: Coupon) =>
+		mutate(
+			{ type: 'paused', id: coupon.id, paused: !coupon.paused },
+			() => setCouponPaused(coupon.id, !coupon.paused),
+			coupon.paused ? `${coupon.code} yana ishlaydi` : `${coupon.code} to'xtatildi`
+		)
 
 	const actions: CouponActions = {
 		onEdit: coupon => setEditor({ mode: 'edit', coupon }),
-		onDuplicate: coupon => {
-			const taken = new Set(coupons.map(item => item.code))
-			let code = `${coupon.code}-2`
-			for (let index = 3; taken.has(code); index++) code = `${coupon.code}-${index}`
-			setCoupons(list => [
-				{
-					...coupon,
-					id: `cpn_${crypto.randomUUID().slice(0, 8)}`,
-					code,
-					paused: true,
-					uses: 0,
-					discountGiven: 0,
-					revenue: 0,
-					startsAt: today,
-					endsAt: coupon.endsAt && coupon.endsAt < today ? null : coupon.endsAt,
-					createdAt: new Date().toISOString(),
-				},
-				...list,
-			])
-			notify(`${code} — to'xtatilgan nusxa yaratildi`)
-		},
+		onDuplicate: coupon =>
+			startTransition(async () => {
+				const result = await duplicateCoupon(coupon.id)
+				notify(result.ok ? `${result.data.code} — to'xtatilgan nusxa yaratildi` : result.error, result.ok ? 'success' : 'error')
+			}),
 		onTogglePause: togglePause,
 		onDelete: coupon => setDeleting(coupon),
 	}
@@ -208,19 +199,20 @@ const CouponsView = () => {
 					<ul className='grid grid-cols-1 gap-4 xl:grid-cols-2'>
 						{visible.map((coupon, index) => (
 							<li key={coupon.id} className='min-w-0 animate-in fade-in slide-in-from-bottom-1 fill-mode-backwards' style={{ animationDelay: `${index * 30}ms` }}>
-								<CouponTicket coupon={coupon} status={statuses[coupon.id]} today={today} actions={actions} />
+								<CouponTicket coupon={coupon} status={statuses[coupon.id]} today={today} actions={actions} categoryOptions={categories} />
 							</li>
 						))}
 					</ul>
 				)}
 
 				<p className='px-1 font-mono text-[11px] text-muted-foreground'>
-					namunaviy rejim — o&apos;zgarishlar sahifa yangilanguncha saqlanadi · savat hozircha faqat ORMO10 va KADR5 ni qabul qiladi
+					{visible.length} / {coupons.length} ta · savat hozircha faqat ORMO10 va KADR5 ni qabul qiladi — buyurtmalar backend&apos;i ulanganda shu kuponlar ishlaydi
 				</p>
 			</div>
 
 			<CouponEditor
 				state={editor}
+				categories={categories}
 				takenCodes={exceptId => coupons.filter(coupon => coupon.id !== exceptId).map(coupon => coupon.code)}
 				onClose={() => setEditor(null)}
 				onSave={save}
@@ -229,9 +221,8 @@ const CouponsView = () => {
 				coupon={deleting}
 				onClose={() => setDeleting(null)}
 				onConfirm={coupon => {
-					setCoupons(list => list.filter(item => item.id !== coupon.id))
 					setDeleting(null)
-					notify(`${coupon.code} o'chirildi`)
+					mutate({ type: 'delete', id: coupon.id }, () => deleteCoupon(coupon.id), `${coupon.code} o'chirildi`)
 				}}
 				onPause={coupon => {
 					togglePause(coupon)
@@ -239,18 +230,7 @@ const CouponsView = () => {
 				}}
 			/>
 
-			{toast && (
-				<div
-					key={toast.id}
-					role='status'
-					className='fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-sm animate-in items-center gap-2.5 rounded-xl border bg-foreground px-4 py-3 text-sm text-background shadow-2xl fade-in slide-in-from-bottom-4 sm:inset-x-auto sm:right-6 sm:bottom-6'
-				>
-					<span className='flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white'>
-						<Check className='size-3' />
-					</span>
-					<span className='min-w-0 truncate font-mono'>{toast.text}</span>
-				</div>
-			)}
+			<AdminToast toast={toast} onClose={dismiss} />
 		</>
 	)
 }

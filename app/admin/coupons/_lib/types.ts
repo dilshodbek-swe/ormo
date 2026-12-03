@@ -1,10 +1,9 @@
-import type { ProductCategory } from '@/lib/data/products'
 import { formatPrice } from '@/lib/utils'
 
 /*
- * Admin kupon modeli — backend (Mongoose `Coupon`) shu shaklga moslab yoziladi.
- * Hozir savat faqat PROMO_CODES (kod → foiz) ni biladi; backend ulanganda savat ham
- * shu modelni (turi, minimal summa, muddat, limit) tekshiradi.
+ * Admin kupon modeli — Mongoose `Coupon` hujjatining client'ga uzatiladigan ko'rinishi
+ * (`_lib/queries.ts`). Kategoriyalar slug bilan. Savat hozircha PROMO_CODES (kod → foiz) ni
+ * biladi; buyurtmalar backend'i ulanganda savat ham shu modelni tekshiradi.
  */
 
 export type CouponType = 'percent' | 'fixed'
@@ -24,8 +23,8 @@ export interface Coupon {
 	maxUses: number | null
 	onePerCustomer: boolean
 	firstOrderOnly: boolean
-	/** Bo'sh — barcha kategoriyalarga */
-	categories: ProductCategory[]
+	/** Kategoriya slug'lari; bo'sh — barcha kategoriyalarga */
+	categories: string[]
 	/** YYYY-MM-DD */
 	startsAt: string
 	endsAt: string | null
@@ -105,7 +104,7 @@ export interface CouponDraft {
 	maxUses: string
 	onePerCustomer: boolean
 	firstOrderOnly: boolean
-	categories: ProductCategory[]
+	categories: string[]
 	startsAt: string
 	endsAt: string
 	paused: boolean
@@ -171,3 +170,19 @@ export const validateCoupon = (draft: CouponDraft, takenCodes: string[], uses = 
 
 	return errors
 }
+
+/** Forma qiymatlari → `createCoupon`/`updateCoupon` uchun ma'lumot */
+export const couponDraftToInput = (draft: CouponDraft) => ({
+	code: draft.code,
+	description: draft.description.trim(),
+	type: draft.type,
+	value: parseNumber(draft.value),
+	minOrder: draft.minOrder.trim() ? parseNumber(draft.minOrder) : 0,
+	maxUses: draft.maxUses.trim() ? parseNumber(draft.maxUses) : null,
+	onePerCustomer: draft.onePerCustomer,
+	firstOrderOnly: draft.firstOrderOnly,
+	categories: draft.categories,
+	startsAt: draft.startsAt,
+	endsAt: draft.endsAt || null,
+	paused: draft.paused,
+})
